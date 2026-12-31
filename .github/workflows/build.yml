@@ -1,0 +1,134 @@
+name: Build launcher app
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Write the app
+        run: |
+          mkdir -p app/src/main/java/com/toy/launcher
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.toy.launcher'
+            compileSdk 34
+            defaultConfig { applicationId 'com.toy.launcher'; minSdk 23; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-feature android:name="android.hardware.usb.host"/>
+            <application android:label="Launcher">
+              <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/toy/launcher/MainActivity.java <<'EOF'
+          package com.toy.launcher;
+          import android.app.*;
+          import android.content.*;
+          import android.hardware.usb.*;
+          import android.os.Bundle;
+          import android.view.*;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+            UsbManager usb;
+            UsbDeviceConnection conn;
+            TextView status;
+
+            @Override public void onCreate(Bundle b) {
+              super.onCreate(b);
+              usb = (UsbManager) getSystemService(USB_SERVICE);
+              LinearLayout root = new LinearLayout(this);
+              root.setOrientation(LinearLayout.VERTICAL);
+              root.setPadding(32, 32, 32, 32);
+              status = new TextView(this);
+              status.setTextSize(18);
+              status.setText("Plug in the launcher, then tap Connect");
+              root.addView(status);
+              Button c = new Button(this);
+              c.setText("Connect");
+              c.setOnClickListener(v -> connect());
+              root.addView(c);
+              add(root, "UP", 0x02);
+              add(root, "LEFT", 0x04);
+              add(root, "RIGHT", 0x08);
+              add(root, "DOWN", 0x01);
+              add(root, "FIRE (hold until it shoots)", 0x10);
+              setContentView(root);
+            }
+
+            void add(LinearLayout root, String label, final int cmd) {
+              Button btn = new Button(this);
+              btn.setText(label);
+              btn.setTextSize(22);
+              btn.setOnTouchListener((v, e) -> {
+                int a = e.getAction();
+                if (a == MotionEvent.ACTION_DOWN) send(cmd);
+                if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) send(0x20);
+                return false;
+              });
+              root.addView(btn, new LinearLayout.LayoutParams(-1, 0, 1));
+            }
+
+            void connect() {
+              disconnect();
+              for (UsbDevice d : usb.getDeviceList().values()) {
+                if (d.getVendorId() != 2689) continue;
+                if (!usb.hasPermission(d)) {
+                  Intent i = new Intent("com.toy.launcher.USB").setPackage(getPackageName());
+                  usb.requestPermission(d, PendingIntent.getBroadcast(this, 0, i, PendingIntent.FLAG_IMMUTABLE));
+                  status.setText("Tap Allow, then tap Connect again");
+                  return;
+                }
+                conn = usb.openDevice(d);
+                if (conn == null || !conn.claimInterface(d.getInterface(0), true)) {
+                  status.setText("Could not open the launcher");
+                  return;
+                }
+                status.setText("Connected. Product ID: " + d.getProductId());
+                return;
+              }
+              status.setText("No Dream Cheeky device found");
+            }
+
+            void send(int cmd) {
+              if (conn == null) return;
+              int r = conn.controlTransfer(0x21, 0x09, 0x200, 0, new byte[]{(byte) cmd}, 1, 500);
+              if (r < 0) status.setText("Command failed. Tap Connect again");
+            }
+
+            void disconnect() {
+              if (conn != null) { send(0x20); conn.close(); conn = null; }
+            }
+
+            @Override protected void onPause() { super.onPause(); disconnect(); }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-app
+          path: app/build/outputs/apk/debug/app-debug.apk
